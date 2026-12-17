@@ -99,17 +99,25 @@ variable "disk_size" {
 }
 
 locals {
+  # Ubuntu's own release server first, then mirrors of it on other networks: Packer tries them in turn,
+  # so one that is down or slow to answer does not stop a build. The checksum is the same whoever serves it.
+  iso_mirrors = [
+    "https://releases.ubuntu.com",
+    "https://mirrors.edge.kernel.org/ubuntu-releases",
+    "https://mirror.csclub.uwaterloo.ca/ubuntu-releases",
+    "https://ftp.uni-stuttgart.de/ubuntu-releases",
+  ]
   isos = {
     "22.04" = {
-      url      = "https://releases.ubuntu.com/jammy/ubuntu-22.04.5-live-server-amd64.iso"
+      file     = "22.04/ubuntu-22.04.5-live-server-amd64.iso"
       checksum = "sha256:9bc6028870aef3f74f4e16b900008179e78b130e6b0b9a140635434a46aa98b0"
     }
     "24.04" = {
-      url      = "https://releases.ubuntu.com/noble/ubuntu-24.04.5-live-server-amd64.iso"
+      file     = "24.04/ubuntu-24.04.5-live-server-amd64.iso"
       checksum = "sha256:97f3d7ffb032c3eb3b23d2c8be9cc76e60c2c1f2c0146ba5ba9fe01cafae0fd8"
     }
     "26.04" = {
-      url      = "https://releases.ubuntu.com/resolute/ubuntu-26.04.1-live-server-amd64.iso"
+      file     = "26.04/ubuntu-26.04.1-live-server-amd64.iso"
       checksum = "sha256:cc8a95cde20f6ced61a322420de00f10cc3c90ced545daa46cb9c1a117f1d927"
     }
   }
@@ -143,7 +151,7 @@ locals {
 }
 
 source "qemu" "minos" {
-  iso_url      = local.isos[var.release].url
+  iso_urls     = [for mirror in local.iso_mirrors : "${mirror}/${local.isos[var.release].file}"]
   iso_checksum = local.isos[var.release].checksum
 
   vm_name            = "${local.name}.qcow2"

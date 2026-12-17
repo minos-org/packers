@@ -34,6 +34,9 @@ tmp="${TMPDIR:-/tmp}/minos-boxes"
 #the Ubuntu archive the installer fetches from: $MIRROR, else the one this machine's apt reads (ci/mirror)
 mirror="$(sh "${w}/ci/mirror")"
 packer_version="1.16.2"; vagrant_version="2.4.9"
+#each of these downloads has one source, its vendor's: a few seconds to answer, a stall of half a minute
+#taken for a cut, and three more tries, so a server that does not answer fails the step instead of hanging it
+fetch="curl -fsSL --connect-timeout 10 --speed-time 30 --speed-limit 1 --retry 3 --retry-connrefused"
 build="${BUILD:-packer}"
 
 _line() { printf "%-34s %s\\n" "${1}" "${2}"; }
@@ -44,8 +47,8 @@ _codename() {
 
 _fetch_checked() { #$1 url, $2 the url of its SHA256SUMS, $3 file => the file, when its checksum is listed
     [ -f "${3}" ] && return 0
-    curl -fsSL -o "${3}.part" "${1}" || return 1
-    sum="$(curl -fsSL "${2}" | awk -v file="$(basename "${1}")" '$2 == file {print $1}')"
+    ${fetch} -o "${3}.part" "${1}" || return 1
+    sum="$(${fetch} "${2}" | awk -v file="$(basename "${1}")" '$2 == file {print $1}')"
     if [ -z "${sum}" ] || [ "$(sha256sum "${3}.part" | cut -d' ' -f1)" != "${sum}" ]; then
         printf "%s\\n" "checksum of ${1}: not ${sum:-listed}" >&2; rm -f "${3}.part"; return 1
     fi
@@ -64,7 +67,7 @@ _tools() { #packer, vagrant, Vagrant's insecure private keys, the OVF schemas
     _fetch_checked "${base}/vagrant_${vagrant_version}-1_amd64.deb" \
         "${base}/vagrant_${vagrant_version}_SHA256SUMS" "${cache}/vagrant_${vagrant_version}-1_amd64.deb" || return 1
     for key in vagrant.key.ed25519 vagrant.key.rsa; do #public by design: every Vagrant carries them
-        [ -f "${cache}/keys/${key}" ] || curl -fsSL -o "${cache}/keys/${key}" \
+        [ -f "${cache}/keys/${key}" ] || ${fetch} -o "${cache}/keys/${key}" \
             "https://raw.githubusercontent.com/hashicorp/vagrant/main/keys/${key}" || return 1
         chmod 600 "${cache}/keys/${key}"
     done
@@ -73,7 +76,7 @@ _tools() { #packer, vagrant, Vagrant's insecure private keys, the OVF schemas
                    https://schemas.dmtf.org/wbem/wscim/1/common.xsd \
                    https://schemas.dmtf.org/wbem/wscim/1/cim-schema/2.22.0/CIM_VirtualSystemSettingData.xsd \
                    https://schemas.dmtf.org/wbem/wscim/1/cim-schema/2.22.0/CIM_ResourceAllocationSettingData.xsd; do
-            curl -fsSL -o "${cache}/ovf/$(basename "${url}")" "${url}" || return 1
+            ${fetch} -o "${cache}/ovf/$(basename "${url}")" "${url}" || return 1
         done
         sed -i -e 's|http://www.w3.org/20[0-9/]*/xml.xsd|xml.xsd|' \
                -e 's|http://schemas.dmtf.org/wbem/wscim/1/common.xsd|common.xsd|' \
@@ -165,7 +168,7 @@ _wants() { #$1 a step of scripts/live.sh => true when STEPS runs it (both by def
 _fetch_setup() { #$1 a file or an https URL, $2 file => the minos installer in FILE. It carries the key of the
                  #minos archive, so whatever it installs is trusted because of it: https or a file, never http
     case "${1}" in
-        https://*) curl --proto '=https' --tlsv1.2 -fsSL -o "${2}" "${1}" || { printf "%s\\n" "cannot download ${1}"; return 1; } ;;
+        https://*) ${fetch} --proto '=https' --tlsv1.2 -o "${2}" "${1}" || { printf "%s\\n" "cannot download ${1}"; return 1; } ;;
         *) cp "${1}" "${2}" || return 1 ;;
     esac
     grep -q '^_minos_archive_key()' "${2}" || { printf "%s\\n" "${1} is not the minos installer: it carries no archive key"; return 1; }

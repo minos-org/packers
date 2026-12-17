@@ -49,10 +49,10 @@ autoinstall:
       seed="$(_arg_value ds)"; seed="$(printf "%s" "${seed}" | sed -n 's|^[^;]*;s=\(http://[^/]*\)/.*$|\1/|p')"
       command -v curl >/dev/null 2>&1 || { printf "%s\n" "curl is missing: cannot fetch ${setup}" >&2; exit 1; }
       case "${setup}" in
-          https://*) curl --proto '=https' --tlsv1.2 -fsSL -o /target/tmp/minos-setup "${setup}" ;;
+          https://*) curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --speed-time 30 --speed-limit 1 --retry 3 -o /target/tmp/minos-setup "${setup}" ;;
           http://*)
               if [ -n "${seed}" ] && [ "${setup#"${seed}"}" != "${setup}" ]; then
-                  curl --proto '=http' -fsSL -o /target/tmp/minos-setup "${setup}"
+                  curl --proto '=http' -fsSL --connect-timeout 10 --speed-time 30 --speed-limit 1 --retry 3 -o /target/tmp/minos-setup "${setup}"
               else
                   printf "%s\n" "minos.setup=${setup}: https, or http from the server of this recipe (${seed:-none})" >&2
                   exit 1

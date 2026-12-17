@@ -44,11 +44,13 @@ _absolute() { #path => the same path from /, its directory created
     printf "%s/%s" "$(cd "$(dirname "${1}")" && pwd)" "$(basename "${1}")"
 }
 
-_fetch_url() { #url file => the file, a download that was cut off resumed
+_fetch_url() { #url file => the file, a download that was cut off resumed. A server that does not answer
+    #in a few seconds, or stalls for half a minute, gets three more tries and then fails the build instead of
+    #hanging it (GNU wget's own default waits 15 minutes on a stalled read)
     if command -v wget >/dev/null 2>&1; then
-        wget -q -c -O "${2}" "${1}"
+        wget -q -c --connect-timeout=10 --read-timeout=30 -t 4 --waitretry=2 -O "${2}" "${1}"
     elif command -v curl >/dev/null 2>&1; then
-        curl -fsSL -C - -o "${2}" "${1}"
+        curl -fsSL -C - --connect-timeout 10 --speed-time 30 --speed-limit 1 --retry 3 --retry-connrefused -o "${2}" "${1}"
     else
         _die "neither wget nor curl to download ${1}"
     fi
