@@ -146,7 +146,13 @@ says it (`apt sources`), which `ci/verdict` checks.
 On `master`, once the six live boxes and the three ISOs pass, `ci/publish` makes them the one release of this
 repository: each box's `.box` and `.sha256`, and each ISO's `.iso` and `.sha256`. Its tag is the day
 (`YYYY.MM.DD`), or `YYYY.MM.DD.N` when the day has a release or a tag already, the smallest `N` that has
-neither: a tag is never reused, so a release's URL never starts serving other bytes. The release is
+neither: a tag is never reused, so a release's URL never starts serving other bytes. The release also
+carries `minos.manifest`, what its images were made from (the packages of the minos archive with their
+versions and the installer's sum, as `ci/fingerprint` read them when the run began), and its title and
+notes begin with what changed since the release before (`ci/changes`): the packages whose version moved,
+with the subjects of the commits that moved them, and the installer. The release before is compared by
+its manifest; one without a manifest is rebuilt from the archive's publishing history at the time it was
+published, and with no release before the notes tell no changes. The release is
 uploaded as a draft first and checked against the files, then published under its tag. Then `ci/catalog`
 has the catalogs Vagrant reads, `https://minos.io/vagrant/<box>.json`, name it: it runs the
 [vagrant](https://github.com/minos-org/vagrant) repository's own `.github/catalog`, pushes the catalogs

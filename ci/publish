@@ -16,6 +16,10 @@
 #       curl, ssh)
 #       DRAFT=1 stops at the checked draft and deletes nothing but the drafts of earlier runs: a test that
 #       publishes nothing, and needs nothing of ci/catalog
+#       MANIFEST=FILE is what these images were made from (the decide job of boxes.yml writes it: the time,
+#       then ci/fingerprint's lines): the release carries it as minos.manifest, and its notes and title begin
+#       with what changed since the release before (ci/changes, which reads that release's manifest). Unset,
+#       the release carries none and tells no changes
 
 repo="${GITHUB_REPOSITORY:?usage: GITHUB_REPOSITORY=OWNER/NAME ci/publish DIR}"
 dir="${1:?usage: ci/publish DIR}"
@@ -74,11 +78,31 @@ while IFS= read -r file; do
 done < "${tmp}/files" | sort -k2 > "${tmp}/local"
 _line "files" "$(wc -l < "${tmp}/files") ($(grep -c '\.box$' "${tmp}/files") boxes, $(grep -c '\.iso$' "${tmp}/files") ISOs), checked against their .sha256, each under 2 GiB"
 
+#the manifest, uploaded with the images, and what changed since the release before. A list of changes that
+#cannot be made does not hold the images back: the release goes without it, and the log says so
+mkdir -p "${tmp}/changes" && : > "${tmp}/changes/title" && : > "${tmp}/changes/notes" || exit 1
+if [ -n "${MANIFEST}" ]; then
+    cp "${MANIFEST}" "${tmp}/minos.manifest" || _die "cannot read the manifest ${MANIFEST}"
+    printf "%s minos.manifest\\n" "$(sha256sum < "${tmp}/minos.manifest" | cut -d' ' -f1)" >> "${tmp}/local"
+    sort -k2 -o "${tmp}/local" "${tmp}/local"
+    if sh "$(dirname "${0}")/changes" "${tmp}/minos.manifest" "${tmp}/changes"; then
+        _line "changes" "$(cat "${tmp}/changes/title")"
+    else
+        : > "${tmp}/changes/title"; : > "${tmp}/changes/notes"
+        printf "%s\\n" "publish: the changes since the release before could not be told; the notes go without them" >&2
+    fi
+else
+    _line "manifest" "none: MANIFEST is unset, the release tells no changes"
+fi
+suffix=""
+[ ! -s "${tmp}/changes/title" ] || suffix=" — $(cat "${tmp}/changes/title")"
+
 day="$(date -u +%Y.%m.%d)"
 draft="${day}-draft-${GITHUB_RUN_ID:-$$}"
 
 #the notes: what someone needs to use minos from these files, nothing about how they are made
-{   isos="$(grep '\.iso$' "${tmp}/files" | sed 's|.*/||')"
+{   cat "${tmp}/changes/notes"
+    isos="$(grep '\.iso$' "${tmp}/files" | sed 's|.*/||')"
     if [ -n "${isos}" ]; then
         printf "%s\\n" "ISO: a live minos-desktop, by BIOS or UEFI (Secure Boot too); Win+i installs minos on a disk, with no network. To a USB stick:" "" \
             "    sudo dd if=$(printf "%s\\n" "${isos}" | tail -n 1) of=/dev/sdX bs=4M conv=fsync status=progress" ""
@@ -96,7 +120,8 @@ draft="${day}-draft-${GITHUB_RUN_ID:-$$}"
 #fails is deleted, and the release published before stays
 set --
 while IFS= read -r file; do set -- "${@}" "${file}"; done < "${tmp}/files"
-if ! gh release create "${draft}" --repo "${repo}" --draft --target "${target}" --title "${day}" \
+[ ! -f "${tmp}/minos.manifest" ] || set -- "${@}" "${tmp}/minos.manifest"
+if ! gh release create "${draft}" --repo "${repo}" --draft --target "${target}" --title "${day}${suffix}" \
         --notes-file "${tmp}/notes" "${@}" > /dev/null; then
     _releases && id="$(jq -r --arg t "${draft}" '.[] | select(.draft and .tag_name == $t) | .id' "${tmp}/releases")" &&
         [ -n "${id}" ] && _delete_draft "${id}" "${draft}"
@@ -133,7 +158,7 @@ while grep -qxF "${tag}" "${tmp}/taken"; do n=$((n + 1)); tag="${day}.${n}"; don
 #the draft published under its tag, which GitHub makes at this commit, as the latest release; then read
 #back. The releases published before are still there, and the catalogs still name them
 gh api -X PATCH "repos/${repo}/releases/${id}" -f tag_name="${tag}" -f target_commitish="${target}" \
-    -f name="${tag}" -F draft=false -f make_latest=true > /dev/null ||
+    -f name="${tag}${suffix}" -F draft=false -f make_latest=true > /dev/null ||
     _die "the draft ${draft} was not published as ${tag}; publish it by hand"
 _releases || _die "cannot read back the release ${tag}; the releases published before stay"
 _assets "(.draft | not) and .tag_name == \"${tag}\"" > "${tmp}/published"

@@ -68,6 +68,9 @@ jobs:
           printf 'hash=%s\n' "${hash}" >> "${GITHUB_OUTPUT}"
           printf '%s\n' "fingerprint ${hash}" "$(wc -l < fingerprint.txt) lines:"
           cat fingerprint.txt
+          # what the images of this run are made from, and when it was read: the release carries it, and
+          # the next release tells what changed since (ci/publish, ci/changes)
+          { printf 'taken %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; cat fingerprint.txt; } > minos.manifest
 
       # the key names the live boxes: a fingerprint whose boxes passed only as Packer's has no live boxes
       # published yet, and a scheduled run builds them
@@ -104,6 +107,15 @@ jobs:
           printf '%s\n' "build=${build}" "publish=${publish}" >> "${GITHUB_OUTPUT}"
           printf '%s\n' "a scheduled run would ${scheduled}" "this ${EVENT} run: build=${build} (${why})" \
               "publish=${publish} (${whence})" | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: the manifest, for publish
+        if: steps.decide.outputs.publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: manifest
+          path: minos.manifest
+          if-no-files-found: error
+          retention-days: 3
 
   # Packer's six boxes: Ubuntu's live-server ISO installed by Ubuntu's installer with minos' recipe
   # (minos.pkr.hcl, autoinstall/). Off: the published boxes are live-box's. The recipe is kept, and this job
@@ -553,8 +565,15 @@ jobs:
           pattern: minos-*-amd64
           path: ${{ runner.temp }}/boxes
 
+      - name: what the images were made from
+        uses: actions/download-artifact@v8
+        with:
+          name: manifest
+          path: ${{ runner.temp }}/manifest
+
       - name: release
         env:
+          MANIFEST: ${{ runner.temp }}/manifest/minos.manifest
           GH_TOKEN: ${{ github.token }}
           VAGRANT_DEPLOY_KEY: ${{ secrets.VAGRANT_DEPLOY_KEY }} # a deploy key of minos-org/vagrant, with write access
         run: sh ci/publish "${RUNNER_TEMP}/boxes" | tee -a "${GITHUB_STEP_SUMMARY}"
@@ -591,6 +610,6 @@ jobs:
         run: |
           command -v shellcheck >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck; }
           shellcheck --version | sed -n 's/^version: /shellcheck /p'
-          shellcheck -s sh -S warning ci/boxes ci/box-check ci/probe-common ci/verdict ci/fingerprint ci/publish ci/catalog ci/iso \
+          shellcheck -s sh -S warning ci/boxes ci/box-check ci/probe-common ci/verdict ci/fingerprint ci/publish ci/changes ci/catalog ci/iso \
               ci/mirror iso/build iso/live-check iso/install-check iso/qemu-lib iso/installer/minos-installer \
               iso/installer/minos-installer-engine

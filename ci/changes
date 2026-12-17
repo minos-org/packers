@@ -1,0 +1,221 @@
+#!/bin/sh
+#what changed for a person since the release before this one: the minos packages whose version moved (each
+#with the subjects of the commits that moved it) and the installer at minos.io/s. ci/publish puts it at the
+#top of the release notes and in the title, so the release and the mail GitHub sends about it say why there
+#are new images.
+#The state an image was made from is a manifest: "taken TIME" (UTC), then ci/fingerprint's lines. Every
+#release carries its own (minos.manifest), so the next one compares against the release before it, which
+#ci/publish deletes only after the new one is whole. A release before it without a manifest is rebuilt from
+#the archive's publishing history at the time that release was published (Launchpad's API); with no release
+#before it there is nothing to compare, and the notes say nothing about changes.
+#usage: ci/changes MANIFEST DIR   => DIR/title: what changed in a few words (empty when nothing did),
+#                                    DIR/notes: the changes, as markdown (empty with no release before)
+#       needs gh (GH_TOKEN), jq, curl; the release before is read from $GITHUB_REPOSITORY
+
+repo="${GITHUB_REPOSITORY:?usage: GITHUB_REPOSITORY=OWNER/NAME ci/changes MANIFEST DIR}"
+manifest="${1:?usage: ci/changes MANIFEST DIR}"
+out="${2:?usage: ci/changes MANIFEST DIR}"
+archive="https://ppa.launchpadcontent.net/minos-archive/main/ubuntu"
+lp="https://api.launchpad.net/1.0"
+ppa="${lp}/~minos-archive/+archive/ubuntu/main"
+installer="https://minos.io/s"
+#the repository and file of the installer, and the most commit subjects told per package
+site="minos-org/minos-org.github.com"
+site_file="setup"
+most=5
+tmp="$(mktemp -d)" || exit 1
+trap 'rm -rf "${tmp}"' EXIT
+
+_die() { printf "%s\\n" "changes: ${*}" >&2; exit 1; }
+
+_get_lp() { #$1 URL of a Launchpad collection => its entries, one JSON object per line, every page
+    _get_lp__url="${1}"
+    while [ -n "${_get_lp__url}" ]; do
+        curl -fsSL --retry 3 "${_get_lp__url}" > "${tmp}/lp.page" || return 1
+        jq -c '.entries[]' "${tmp}/lp.page" || return 1
+        _get_lp__url="$(jq -r '.next_collection_link // empty' "${tmp}/lp.page")"
+    done
+}
+
+_get_previous() { #=> "TAG PUBLISHED_AT HAS_MANIFEST" of the newest published release, nothing when none
+    gh api --paginate "repos/${repo}/releases?per_page=100" > "${tmp}/pages" || return 1
+    jq -s -r 'add // [] | [.[] | select((.draft | not) and (.prerelease | not) and
+            (.tag_name | test("^[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}(\\.[0-9]+)?$")))] | sort_by(.published_at) | last // empty |
+        "\(.tag_name) \(.published_at) \([.assets[].name] | index("minos.manifest") != null)"' "${tmp}/pages"
+}
+
+_rebuild_manifest() { #$1 time => the manifest of then, rebuilt from the archive's publishing history: every
+    #package of this manifest at the version the archive served at $1, none when it served none. The
+    #installer is not known then: its line says so, and its commits since $1 decide whether it changed
+    _rebuild_manifest__time="${1}"
+    printf "taken %s\\n" "${_rebuild_manifest__time}"
+    #what was published after then: only those packages served another version (or none) then
+    _get_lp "${ppa}?ws.op=getPublishedBinaries&created_since_date=${_rebuild_manifest__time}&ws.size=300" |
+        jq -r --arg t "${_rebuild_manifest__time}" 'select(.date_published != null and .date_published > $t and
+            (.distro_arch_series_link | endswith("/amd64"))) |
+            "\(.distro_arch_series_link | split("/")[-2]) \(.binary_package_name) \(.binary_package_version)"' |
+        sort -u > "${tmp}/since" || return 1
+    sed '1d' "${manifest}" | while read -r series name version; do
+        case "${series}" in http*) printf "%s unknown\\n" "${series}"; continue ;; esac
+        if ! grep -qxF "${series} ${name} ${version}" "${tmp}/since"; then
+            printf "%s %s %s\\n" "${series}" "${name}" "${version}"; continue
+        fi
+        _get_lp "${ppa}?ws.op=getPublishedBinaries&binary_name=${name}&exact_match=true&distro_arch_series=${lp}/ubuntu/${series}/amd64&ws.size=300" |
+            jq -r --arg t "${_rebuild_manifest__time}" 'select(.date_published != null and .date_published <= $t) |
+                "\(.date_published) \(.binary_package_version)"' > "${tmp}/history" || return 1
+        sort "${tmp}/history" | tail -n 1 | while read -r _ old; do printf "%s %s %s\\n" "${series}" "${name}" "${old}"; done
+    done
+}
+
+_get_sources() { #=> "SERIES PACKAGE SOURCE" of every package the archive serves now
+    sed '1d' "${manifest}" | awk '$1 !~ /^http/ {print $1}' | sort -u | while read -r _get_sources__series; do
+        curl -fsSL --retry 3 "${archive}/dists/${_get_sources__series}/main/binary-amd64/Packages.gz" | gzip -dc |
+            awk -v s="${_get_sources__series}" '$1 == "Package:" {p = $2; src = $2}
+                $1 == "Source:" {src = $2} /^$/ && p != "" {print s, p, src; p = ""}
+                END {if (p != "") print s, p, src}' || return 1
+    done
+}
+
+_get_time() { #$1 version => the time a minos recipe built it, as ISO 8601 UTC, empty when it has none
+    printf "%s\\n" "${1}" | sed -n 's/.*\([0-9]\{4\}\)\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\)\([0-9][0-9]\)[^0-9].*/\1-\2-\3T\4:\5/p' | head -n 1
+}
+
+_get_repos() { #$1 source => "OWNER/REPOSITORY[:PATH]" lines, where the commits that build it land
+    case "${1}" in
+        minos-meta) printf "%s\\n" minos-org/minos-meta-20.04-deb ;;
+        minos-core-tools) printf "%s\\n" minos-org/minos-core-tools-deb minos-org/minos-static \
+            javier-lopez/learn:sh/is/minos-postinstall javier-lopez/learn:autocp/completions ;;
+        genpass) printf "%s\\n" javier-lopez/genpass minos-org/genpass-deb ;;
+        i3-wm) printf "%s\\n" minos-org/i3-deb ;;
+        *) for _get_repos__name in "${1}" "${1}-deb"; do
+               grep -qxF "${_get_repos__name}" "${tmp}/org" && printf "minos-org/%s\\n" "${_get_repos__name}"
+           done ;;
+    esac
+}
+
+_get_subjects() { #$1 since, $2 until (ISO 8601 UTC), then "OWNER/REPOSITORY[:PATH]"... => the first line of
+    #each commit between them, oldest first, merges left out
+    _get_subjects__since="${1}"; _get_subjects__until="${2}"; shift 2
+    for _get_subjects__where in "${@}"; do
+        _get_subjects__repo="${_get_subjects__where%%:*}"; _get_subjects__path=""
+        case "${_get_subjects__where}" in *:*) _get_subjects__path="&path=${_get_subjects__where#*:}" ;; esac
+        gh api --paginate "repos/${_get_subjects__repo}/commits?since=${_get_subjects__since}&until=${_get_subjects__until}&per_page=100${_get_subjects__path}" \
+            --jq '.[] | "\(.commit.committer.date) \(.commit.message | split("\n")[0])"' || return 1
+    done > "${tmp}/commits" || return 1
+    sort "${tmp}/commits" | cut -d' ' -f2- | awk '!/^Merge / && !seen[$0]++'
+}
+
+_print_subjects() { #reads subjects => at most $most of them as a nested list, and how many more
+    awk -v most="${most}" 'NR <= most {print "    - " $0} END {if (NR > most) print "    - and " NR - most " more"}'
+}
+
+[ -s "${manifest}" ] || _die "no manifest at ${manifest}"
+head -n 1 "${manifest}" | grep -q '^taken [0-9]' || _die "${manifest} does not start with its time"
+mkdir -p "${out}" || exit 1
+: > "${out}/title"; : > "${out}/notes"
+taken="$(head -n 1 "${manifest}" | cut -d' ' -f2)"
+
+previous="$(_get_previous)" || _die "cannot read the releases of ${repo}"
+if [ -z "${previous}" ]; then
+    printf "%s\\n" "changes: no release before this one, nothing to compare" >&2
+    exit 0
+fi
+read -r prev_tag prev_time prev_has <<EOF
+${previous}
+EOF
+if [ "${prev_has}" = "true" ]; then
+    gh release download "${prev_tag}" --repo "${repo}" --pattern minos.manifest --dir "${tmp}/prev" ||
+        _die "cannot download the manifest of ${prev_tag}"
+    mv "${tmp}/prev/minos.manifest" "${tmp}/old" || exit 1
+    printf "%s\\n" "changes: against ${prev_tag}, by its manifest" >&2
+else
+    _rebuild_manifest "${prev_time}" > "${tmp}/old" || _die "cannot rebuild the state of ${prev_tag} from the archive's history"
+    printf "%s\\n" "changes: against ${prev_tag}, rebuilt from the archive's history at ${prev_time}" >&2
+fi
+old_taken="$(head -n 1 "${tmp}/old" | cut -d' ' -f2)"
+
+gh api --paginate 'orgs/minos-org/repos?per_page=100' --jq '.[].name' > "${tmp}/org" || _die "cannot list minos-org's repositories"
+_get_sources > "${tmp}/sources" || _die "cannot read the archive's indexes"
+
+#"SOURCE RELEASE PACKAGE OLD NEW" of each package whose version moved, a version that is not there "-";
+#versions without their ~ubuntuNN.NN.N, which gives the release its number
+for side in old new; do
+    case "${side}" in old) file="${tmp}/old" ;; *) file="${manifest}" ;; esac
+    sed '1d' "${file}" | awk -v side="${side}" '$1 !~ /^http/ {print side, $0}'
+done | awk 'NR == FNR {source[$1 " " $2] = $3; next}
+    {key = $2 " " $3; v = $4; n = v; sub(/^.*~ubuntu/, "", n); sub(/\.[0-9]+$/, "", n); sub(/~ubuntu[0-9.]+$/, "", v)
+     if (n == $4) n = $2; release[key] = n; if ($1 == "old") old[key] = v; else new[key] = v; keys[key] = 1}
+    END {for (k in keys) {o = (k in old) ? old[k] : "-"; w = (k in new) ? new[k] : "-"; if (o == w) continue
+         split(k, p, " "); s = (k in source) ? source[k] : p[2]; print s, release[k], p[2], o, w}}' \
+    "${tmp}/sources" - | sort > "${tmp}/moved"
+#every release the images are made for, by number
+sed '1d' "${manifest}" | awk '$1 !~ /^http/ {n = $3; sub(/^.*~ubuntu/, "", n); sub(/\.[0-9]+$/, "", n); print n}' |
+    sort -u > "${tmp}/releases"
+
+#the installer: changed when its sum did, or, with no sum before, when its file has commits since then
+installer_old="$(awk -v i="${installer}" '$1 == i {print $2}' "${tmp}/old")"
+installer_new="$(awk -v i="${installer}" '$1 == i {print $2}' "${manifest}")"
+_get_subjects "${old_taken}" "${taken}" "${site}:${site_file}" > "${tmp}/installer" ||
+    _die "cannot read the commits of ${site}"
+installer_moved=false
+case "${installer_old}" in
+    unknown|"") [ -s "${tmp}/installer" ] && installer_moved=true ;;
+    *) [ "${installer_old}" = "${installer_new}" ] || installer_moved=true ;;
+esac
+
+#the notes, one item per source package, named by its packages; and the title, by the first of each
+: > "${tmp}/names"
+{   printf "%s\\n\\n" "Changes since ${prev_tag}:"
+    for source in $(cut -d' ' -f1 "${tmp}/moved" | uniq); do
+        awk -v s="${source}" '$1 == s' "${tmp}/moved" > "${tmp}/one"
+        names="$(cut -d' ' -f3 "${tmp}/one" | grep -v -e '-dbg$' -e '-dbgsym$' | sort -u | paste -sd, - | sed 's/,/, /g')"
+        [ -n "${names}" ] || names="$(cut -d' ' -f3 "${tmp}/one" | sort -u | paste -sd, - | sed 's/,/, /g')"
+        printf "%s\\n" "${names%%,*}" >> "${tmp}/names"
+        cut -d' ' -f2 "${tmp}/one" | sort -u > "${tmp}/where"
+        where=""
+        cmp -s "${tmp}/where" "${tmp}/releases" || where=" ($(paste -sd, "${tmp}/where" | sed 's/,/, /g'))"
+        cut -d' ' -f2,4,5 "${tmp}/one" | sort -u > "${tmp}/pairs"
+        #the releases build the same commits minutes apart: versions that differ only in the hour of the
+        #same day's build are one change, told by the newest release's versions
+        if [ "$(cut -d' ' -f2,3 "${tmp}/pairs" | sed 's/\([0-9]\{8\}\)[0-9]\{4\}/\1/g' | sort -u | wc -l)" -eq 1 ]; then
+            read -r _ old new <<EOF
+$(tail -n 1 "${tmp}/pairs")
+EOF
+            case "${old} ${new}" in
+                "- "*) printf "%s\\n" "- new: ${names} ${new}${where}" ;;
+                *" -") printf "%s\\n" "- removed: ${names}${where}" ;;
+                *) printf "%s\\n" "- ${names}${where}: ${old} → ${new}" ;;
+            esac
+        else
+            printf "%s\\n" "- ${names}${where}:"
+            while read -r number old new; do printf "%s\\n" "    - ${number}: ${old} → ${new}"; done < "${tmp}/pairs"
+        fi
+        #the commits between the oldest build replaced and the newest build: what moved it
+        while read -r _ old new; do _get_time "${old}"; done < "${tmp}/pairs" | sort > "${tmp}/times"
+        since="$(head -n 1 "${tmp}/times")"
+        while read -r _ old new; do _get_time "${new}"; done < "${tmp}/pairs" | sort > "${tmp}/times"
+        until="$(tail -n 1 "${tmp}/times")"
+        if [ -n "${since}" ] && [ -n "${until}" ]; then
+            set --
+            for where in $(_get_repos "${source}"); do set -- "${@}" "${where}"; done
+            if [ "${#}" -gt 0 ]; then
+                _get_subjects "${since}:00Z" "${until}:59Z" "${@}" > "${tmp}/subjects" ||
+                    _die "cannot read the commits of ${source}"
+                _print_subjects < "${tmp}/subjects"
+            fi
+        fi
+    done
+    if [ "${installer_moved}" = true ]; then
+        printf "%s\\n" "- the installer (${installer})"
+        _print_subjects < "${tmp}/installer"
+        printf "%s\\n" "installer" >> "${tmp}/names"
+    fi
+    if [ ! -s "${tmp}/names" ]; then printf "%s\\n" "- no package and no installer changed"; fi
+    printf "\\n"
+} > "${out}/notes" || _die "cannot write the notes"
+
+#the title: up to three names, then how many more
+awk 'NR <= 3 {t = t (NR > 1 ? ", " : "") $0} END {if (NR > 3) t = t " and " NR - 3 " more"; if (NR) print t}' \
+    "${tmp}/names" > "${out}/title"
+
+# vim: set ts=8 sw=4 tw=0 ft=sh :
