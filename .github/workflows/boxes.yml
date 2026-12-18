@@ -10,11 +10,12 @@
 # run for a few days. On master, once the six boxes and the three ISOs pass, ci/publish makes them the one
 # release of this repository, under a tag never used before (the day, or the day.N), has the catalogs
 # Vagrant reads (minos.io/vagrant/<box>.json, written in minos-org/vagrant) name it (ci/catalog), and only
-# then deletes the older releases. Another branch builds and checks only when run by hand (the push trigger
-# is master's), and publishes nothing.
+# then deletes the older releases. Another branch builds and checks only when run by hand, and publishes
+# nothing.
 #
 # The boxes and the ISO are built from this repository, the minos archive and the installer at minos.io/s:
-# - a push to master that changes what they are made of here builds them all;
+# - a push to master is linted (lint) and builds nothing: a change here rides the next scheduled build, or
+#   a run by hand when it cannot wait;
 # - the scheduled run, once a week, builds them when the archive or the installer changed since the release
 #   (ci/fingerprint against the latest release's minos.manifest, and the fingerprint of the live boxes and
 #   ISOs that passed, kept as a cache key); a week gathers many package builds into one release, whose
@@ -23,12 +24,10 @@
 name: boxes
 
 on:
+  # lint only: the paths are what lint reads, ci/ and iso/, and this file, which names what it checks
   push:
     branches: [master]
     paths:
-      - minos.pkr.hcl
-      - autoinstall/**
-      - scripts/**
       - iso/**
       - ci/**
       - .github/workflows/boxes.yml
@@ -41,8 +40,9 @@ on:
 permissions:
   contents: read
 
+# a build waits for the one before it on the same branch; a push only lints, so it does not wait behind one
 concurrency:
-  group: boxes-${{ github.ref }}
+  group: boxes-${{ github.ref }}-${{ github.event_name == 'push' && 'lint' || 'build' }}
   cancel-in-progress: false
 
 defaults:
@@ -53,7 +53,9 @@ env:
   MIRROR: http://archive.ubuntu.com/ubuntu/ # empty: the runner's own mirror, which ci/mirror reads from its apt sources
 
 jobs:
+  # a push builds nothing, so it reads no fingerprint either; the jobs that need decide are skipped with it
   decide:
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -118,7 +120,7 @@ jobs:
           fi
           case "${EVENT}" in
               schedule) build="$([ "${KNOWN}" = "true" ] && printf false || printf true)"; why="${scheduled}" ;;
-              *) build=true; why="a ${EVENT} builds them all" ;;
+              *) build=true; why="a run by hand builds them all" ;;
           esac
           # only master's boxes and ISOs become a release, and only when all of them pass (publish needs live-box and iso)
           case "${REF}" in

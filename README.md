@@ -131,10 +131,11 @@ checks of the general test and of the cases its log says were run, and no others
 What every minos system must show, whatever made it (the metapackage installed, an address and a name
 resolved, sudo, tmux's and i3's configurations, slim, no failed unit), is `ci/probe-common`: `box-check`
 runs it inside each box and the live session's probe runs it from its CD (the cases `live-bios` and
-`live-secureboot`), and `ci/verdict` judges those lines alike for both. A push to `master` that changes what they are made of builds them; a scheduled run,
-once a week (Monday 10:23 UTC), builds them when the minos archive or the installer changed since the
-latest release (`ci/fingerprint`), so a week of package builds makes one release, whose notes tell all of
-them; a run by hand builds them at any time; another branch builds them only when run by hand. The boxes and the ISOs are kept as artifacts of the run for three days.
+`live-secureboot`), and `ci/verdict` judges those lines alike for both. A push to `master` is linted (`shellcheck` of `ci/` and `iso/`) and builds nothing; a
+scheduled run, once a week (Monday 10:23 UTC), builds them when the minos archive or the installer changed
+since the latest release (`ci/fingerprint`), so a week of package builds makes one release, whose notes
+tell all of them, and a change to this repository rides along with it; a run by hand builds and publishes
+them at any time, for what cannot wait; another branch builds them only when run by hand. The boxes and the ISOs are kept as artifacts of the run for three days.
 
 The ISO and Packer's boxes fetch Ubuntu's packages from the archive `MIRROR` names (`ci/mirror`;
 `iso/build -m`, the `mirror` variable of `minos.pkr.hcl`): the workflow sets `archive.ubuntu.com`, and an
