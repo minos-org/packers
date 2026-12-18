@@ -15,8 +15,10 @@
 #
 # The boxes and the ISO are built from this repository, the minos archive and the installer at minos.io/s:
 # - a push to master that changes what they are made of here builds them all;
-# - the scheduled run builds them when the archive or the installer changed since the last ones that
-#   passed (ci/fingerprint; the fingerprint of the live boxes and ISOs that passed is kept as a cache key);
+# - the scheduled run, once a week, builds them when the archive or the installer changed since the release
+#   (ci/fingerprint against the latest release's minos.manifest, and the fingerprint of the live boxes and
+#   ISOs that passed, kept as a cache key); a week gathers many package builds into one release, whose
+#   notes tell all of them (ci/changes compares against the release before, not against the last build);
 # - a run by hand builds them all.
 name: boxes
 
@@ -31,7 +33,9 @@ on:
       - ci/**
       - .github/workflows/boxes.yml
   schedule:
-    - cron: "23 */6 * * *"
+    # Monday 10:23 UTC (4:23 a.m. in Mexico City): the week's changes in one release, ready when the week
+    # begins; :23 keeps off the top of the hour, when GitHub's scheduler is busiest and delays runs
+    - cron: "23 10 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -82,12 +86,29 @@ jobs:
           key: boxes-live-fingerprint-${{ steps.fingerprint.outputs.hash }}
           lookup-only: true
 
+      # the latest release's manifest is the fingerprint it was made from, after its "taken" line. The cache
+      # key above alone does not do for a weekly run: GitHub evicts a cache entry not read for 7 days, and a
+      # scheduled run can come late, so an unchanged archive would be built and published again
+      - name: boxes published from this fingerprint
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HASH: ${{ steps.fingerprint.outputs.hash }}
+        run: |
+          published=false
+          if gh release download --repo "${GITHUB_REPOSITORY}" --pattern minos.manifest --dir "${RUNNER_TEMP}/latest"; then
+              [ "$(sed '1d' "${RUNNER_TEMP}/latest/minos.manifest" | sha256sum | cut -d' ' -f1)" != "${HASH}" ] || published=true
+          else
+              printf '%s\n' "no manifest in the latest release: only the cache says whether this fingerprint passed"
+          fi
+          printf 'published=%s\n' "${published}" | tee -a "${GITHUB_OUTPUT}"
+
       - name: decide
         id: decide
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          KNOWN: ${{ steps.known.outputs.cache-hit }}
+          KNOWN: ${{ steps.known.outputs.cache-hit == 'true' || steps.published.outputs.published == 'true' }}
           HASH: ${{ steps.fingerprint.outputs.hash }}
         run: |
           if [ "${KNOWN}" = "true" ]; then
@@ -579,7 +600,7 @@ jobs:
         run: sh ci/publish "${RUNNER_TEMP}/boxes" | tee -a "${GITHUB_STEP_SUMMARY}"
 
   # the fingerprint of the live boxes and the ISOs that all passed, and on master were published: the
-  # scheduled run skips it from now on. A publish that failed leaves it unknown, so the next scheduled run
+  # scheduled run skips it from now on (so does the latest release's manifest, read by decide). A publish that failed leaves it unknown, so the next scheduled run
   # builds and publishes
   remember:
     needs: [decide, live-box, iso, publish]
